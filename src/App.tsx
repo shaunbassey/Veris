@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   BarChart3,
+  ChevronDown,
   FilePlus2,
   History,
   Palette,
@@ -83,7 +84,31 @@ function VerisWorkspace() {
   });
   const [syncing, setSyncing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
   const isOnline = useOnlineStatus();
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(event.target as Node)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -705,16 +730,101 @@ function VerisWorkspace() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('create')}
-                  className="rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+                  className="hidden rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0 lg:inline-flex"
                 >
                   New Receipt
                 </button>
               )}
+
+              {/* Mobile Navigation Dropdown Menu (phone/tablet only) */}
+              <div ref={mobileMenuRef} className="relative lg:hidden">
+                {(() => {
+                  const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
+                  const CurrentIcon = currentNav.icon;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setMobileMenuOpen((open) => !open)}
+                      aria-expanded={mobileMenuOpen}
+                      aria-haspopup="menu"
+                      aria-label="Open navigation menu"
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 active:bg-slate-100 whitespace-nowrap"
+                    >
+                      <CurrentIcon className="h-4 w-4 shrink-0 text-blue-700" />
+                      <span>{currentNav.shortLabel}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 ${
+                          mobileMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  );
+                })()}
+
+                {mobileMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Mobile navigation"
+                    className="absolute right-0 top-full mt-2 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl z-50"
+                  >
+                    <div className="space-y-0.5">
+                      {NAV_ITEMS.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setActiveTab(item.id);
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors ${
+                              active
+                                ? 'bg-blue-50 text-blue-900'
+                                : 'text-slate-700 hover:bg-slate-50 active:bg-slate-100'
+                            }`}
+                          >
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                active ? 'text-blue-700' : 'text-slate-400'
+                              }`}
+                            />
+                            <span>{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-1.5 border-t border-slate-100 px-3 py-2 text-xs">
+                      <p className="font-medium text-slate-900 truncate">{activeStaff.displayName}</p>
+                      <div className="mt-0.5 flex items-center justify-between gap-2 text-slate-500">
+                        <span className="capitalize">
+                          {activeStaff.role} · {store.business.receiptPrefix}
+                        </span>
+                        {!cloudUser && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setShowAuthModal(true);
+                            }}
+                            className="font-medium text-blue-700 hover:underline whitespace-nowrap"
+                          >
+                            Sign in
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </header>
 
           {/* Content Container */}
-          <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 pb-24 sm:px-6 lg:pb-8">
+          <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 pb-10 sm:px-6 lg:pb-8">
             {activeTab === 'dashboard' && (
               <DashboardView
                 business={store.business}
@@ -792,30 +902,6 @@ function VerisWorkspace() {
         </div>
       </div>
 
-      {/* Mobile Bottom Nav (compact height with iOS safe-area padding) */}
-      <nav
-        aria-label="Mobile navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
-      >
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium whitespace-nowrap ${
-                active ? 'text-blue-700' : 'text-slate-500'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              <span>{item.shortLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
-
       {/* Share / Export Modal */}
       {shareReceipt && (
         <ShareModal
@@ -838,7 +924,7 @@ function VerisWorkspace() {
         <div
           role="status"
           aria-live="polite"
-          className="no-print fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg lg:bottom-6 whitespace-nowrap max-w-[92vw] truncate"
+          className="no-print fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg whitespace-nowrap max-w-[92vw] truncate"
         >
           {notice}
         </div>
