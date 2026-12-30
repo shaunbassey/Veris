@@ -1,0 +1,404 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        ('phone_number' in request.auth.token && request.auth.token.phone_number is string && request.auth.token.phone_number.size() > 0)
+      );
+    }
+    function memberPath(businessId, uid) {
+      return /databases/$(database)/documents/businesses/$(businessId)/members/$(uid);
+    }
+    function isBusinessMember(businessId) {
+      return isSignedIn()
+        && exists(memberPath(businessId, request.auth.uid))
+        && get(memberPath(businessId, request.auth.uid)).data.active == true;
+    }
+    function isBusinessOwner(businessId) {
+      return isSignedIn()
+        && exists(memberPath(businessId, request.auth.uid))
+        && get(memberPath(businessId, request.auth.uid)).data.active == true
+        && get(memberPath(businessId, request.auth.uid)).data.role == 'owner';
+    }
+    function isBusinessManagerOrOwner(businessId) {
+      return isSignedIn()
+        && exists(memberPath(businessId, request.auth.uid))
+        && get(memberPath(businessId, request.auth.uid)).data.active == true
+        && get(memberPath(businessId, request.auth.uid)).data.role in ['owner', 'manager'];
+    }
+    function isValidVerificationCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 32 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    // 3. Entity Validation Blueprints (called on both create and update)
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['uid', 'displayName', 'email', 'activeBusinessId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'activeBusinessId', 'createdAt', 'updatedAt'])
+        && d.uid is string && d.uid == request.auth.uid && isValidId(d.uid)
+        && d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 100
+        && d.email is string && d.email.size() > 0 && d.email.size() <= 200
+        && d.activeBusinessId is string && d.activeBusinessId.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(d) {
+      return d.keys().hasAll(['name', 'ownerId', 'currency', 'accentColor', 'defaultTemplate', 'receiptPrefix', 'nextSequence', 'taxRate', 'inviteCode', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'ownerId', 'address', 'phone', 'email', 'taxId', 'currency', 'accentColor', 'defaultTemplate', 'receiptPrefix', 'nextSequence', 'footerNote', 'taxRate', 'customFieldLabels', 'inviteCode', 'createdAt', 'updatedAt'])
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 120
+        && d.ownerId is string && isValidId(d.ownerId)
+        && (!('address' in d) || (d.address is string && d.address.size() <= 240))
+        && (!('phone' in d) || (d.phone is string && d.phone.size() <= 40))
+        && (!('email' in d) || (d.email is string && d.email.size() <= 160))
+        && (!('taxId' in d) || (d.taxId is string && d.taxId.size() <= 60))
+        && d.currency is string && d.currency.size() >= 1 && d.currency.size() <= 8
+        && d.accentColor is string && d.accentColor.size() >= 4 && d.accentColor.size() <= 16
+        && d.defaultTemplate in ['classic', 'modern', 'thermal']
+        && d.receiptPrefix is string && d.receiptPrefix.size() >= 1 && d.receiptPrefix.size() <= 16
+        && d.nextSequence is number && d.nextSequence >= 1 && d.nextSequence <= 999999999
+        && (!('footerNote' in d) || (d.footerNote is string && d.footerNote.size() <= 280))
+        && d.taxRate is number && d.taxRate >= 0 && d.taxRate <= 100
+        && (!('customFieldLabels' in d) || (d.customFieldLabels is list && d.customFieldLabels.size() <= 6 && (d.customFieldLabels.size() == 0 || d.customFieldLabels[0] is string)))
+        && d.inviteCode is string && d.inviteCode.size() >= 4 && d.inviteCode.size() <= 24
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMember(d) {
+      return d.keys().hasAll(['uid', 'businessId', 'displayName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'businessId', 'displayName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && d.uid is string && isValidId(d.uid)
+        && d.businessId is string && isValidId(d.businessId)
+        && d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 100
+        && d.email is string && d.email.size() > 0 && d.email.size() <= 200
+        && d.role in ['owner', 'manager', 'cashier']
+        && d.active is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidReceipt(d) {
+      return d.keys().hasAll(['businessId', 'ownerId', 'receiptNumber', 'verificationCode', 'customerName', 'items', 'subtotal', 'discount', 'taxAmount', 'total', 'currency', 'paymentMethod', 'status', 'templateId', 'issuedByUid', 'issuedByName', 'issuedByRole', 'issuedAt', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['businessId', 'ownerId', 'receiptNumber', 'verificationCode', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'items', 'subtotal', 'discount', 'taxAmount', 'total', 'currency', 'paymentMethod', 'status', 'templateId', 'customFields', 'notes', 'issuedByUid', 'issuedByName', 'issuedByRole', 'issuedAt', 'createdAt', 'updatedAt'])
+        && d.businessId is string && isValidId(d.businessId)
+        && d.ownerId is string && isValidId(d.ownerId)
+        && d.receiptNumber is string && d.receiptNumber.size() > 0 && d.receiptNumber.size() <= 40
+        && isValidVerificationCode(d.verificationCode)
+        && (!('customerId' in d) || (d.customerId is string && d.customerId.size() <= 128))
+        && d.customerName is string && d.customerName.size() > 0 && d.customerName.size() <= 120
+        && (!('customerEmail' in d) || (d.customerEmail is string && d.customerEmail.size() <= 160))
+        && (!('customerPhone' in d) || (d.customerPhone is string && d.customerPhone.size() <= 40))
+        && d.items is list && d.items.size() > 0 && d.items.size() <= 50 && d.items[0] is map
+        && d.subtotal is number && d.subtotal >= 0 && d.subtotal <= 1000000000
+        && d.discount is number && d.discount >= 0 && d.discount <= 1000000000
+        && d.taxAmount is number && d.taxAmount >= 0 && d.taxAmount <= 1000000000
+        && d.total is number && d.total >= 0 && d.total <= 1000000000
+        && d.currency is string && d.currency.size() >= 1 && d.currency.size() <= 8
+        && d.paymentMethod in ['cash', 'card', 'transfer', 'mobile']
+        && d.status in ['paid', 'voided']
+        && d.templateId in ['classic', 'modern', 'thermal']
+        && (!('customFields' in d) || (d.customFields is list && d.customFields.size() <= 10 && (d.customFields.size() == 0 || d.customFields[0] is map)))
+        && (!('notes' in d) || (d.notes is string && d.notes.size() <= 400))
+        && d.issuedByUid is string && isValidId(d.issuedByUid)
+        && d.issuedByName is string && d.issuedByName.size() > 0 && d.issuedByName.size() <= 100
+        && d.issuedByRole in ['owner', 'manager', 'cashier']
+        && d.issuedAt is string && d.issuedAt.size() > 0 && d.issuedAt.size() <= 40
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(d) {
+      return d.keys().hasAll(['businessId', 'ownerId', 'name', 'totalSpent', 'receiptCount', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['businessId', 'ownerId', 'name', 'email', 'phone', 'address', 'totalSpent', 'receiptCount', 'createdAt', 'updatedAt'])
+        && d.businessId is string && isValidId(d.businessId)
+        && d.ownerId is string && isValidId(d.ownerId)
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 120
+        && (!('email' in d) || (d.email is string && d.email.size() <= 160))
+        && (!('phone' in d) || (d.phone is string && d.phone.size() <= 40))
+        && (!('address' in d) || (d.address is string && d.address.size() <= 240))
+        && d.totalSpent is number && d.totalSpent >= 0
+        && d.receiptCount is number && d.receiptCount >= 0
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRecurring(d) {
+      return d.keys().hasAll(['businessId', 'ownerId', 'customerName', 'items', 'interval', 'nextDueDate', 'paymentMethod', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['businessId', 'ownerId', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'items', 'interval', 'nextDueDate', 'lastGeneratedAt', 'paymentMethod', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && d.businessId is string && isValidId(d.businessId)
+        && d.ownerId is string && isValidId(d.ownerId)
+        && (!('customerId' in d) || (d.customerId is string && d.customerId.size() <= 128))
+        && d.customerName is string && d.customerName.size() > 0 && d.customerName.size() <= 120
+        && (!('customerEmail' in d) || (d.customerEmail is string && d.customerEmail.size() <= 160))
+        && (!('customerPhone' in d) || (d.customerPhone is string && d.customerPhone.size() <= 40))
+        && d.items is list && d.items.size() > 0 && d.items.size() <= 50 && d.items[0] is map
+        && d.interval in ['weekly', 'monthly', 'quarterly']
+        && d.nextDueDate is string && d.nextDueDate.size() > 0 && d.nextDueDate.size() <= 20
+        && (!('lastGeneratedAt' in d) || (d.lastGeneratedAt is string && d.lastGeneratedAt.size() <= 40))
+        && d.paymentMethod in ['cash', 'card', 'transfer', 'mobile']
+        && d.active is bool
+        && d.createdByUid is string && isValidId(d.createdByUid)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['businessId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && d.keys().hasOnly(['businessId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && d.businessId is string && isValidId(d.businessId)
+        && d.action is string && d.action.size() > 0 && d.action.size() <= 48
+        && d.entityType is string && d.entityType.size() > 0 && d.entityType.size() <= 32
+        && d.entityId is string && d.entityId.size() > 0 && d.entityId.size() <= 128
+        && d.summary is string && d.summary.size() > 0 && d.summary.size() <= 280
+        && d.actorUid is string && isValidId(d.actorUid)
+        && d.actorName is string && d.actorName.size() > 0 && d.actorName.size() <= 100
+        && d.actorRole in ['owner', 'manager', 'cashier']
+        && d.createdAt is timestamp;
+    }
+
+    function isValidVerification(d) {
+      return d.keys().hasAll(['verificationCode', 'businessId', 'ownerId', 'businessName', 'receiptNumber', 'total', 'currency', 'status', 'issuedAt', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['verificationCode', 'businessId', 'ownerId', 'businessName', 'receiptNumber', 'total', 'currency', 'status', 'issuedAt', 'createdAt', 'updatedAt'])
+        && isValidVerificationCode(d.verificationCode)
+        && d.businessId is string && isValidId(d.businessId)
+        && d.ownerId is string && isValidId(d.ownerId)
+        && d.businessName is string && d.businessName.size() > 0 && d.businessName.size() <= 120
+        && d.receiptNumber is string && d.receiptNumber.size() > 0 && d.receiptNumber.size() <= 40
+        && d.total is number && d.total >= 0 && d.total <= 1000000000
+        && d.currency is string && d.currency.size() >= 1 && d.currency.size() <= 8
+        && d.status in ['paid', 'voided']
+        && d.issuedAt is string && d.issuedAt.size() > 0 && d.issuedAt.size() <= 40
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    // 4. User Profile (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeBusinessId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 5. Multi-tenant Business Workspaces
+    match /businesses/{businessId} {
+      allow get: if isSignedIn() && isValidId(businessId) && (existing().ownerId == request.auth.uid || isBusinessMember(businessId));
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(businessId, request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isBusinessManagerOrOwner(businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'email', 'taxId', 'currency', 'accentColor', 'defaultTemplate', 'receiptPrefix', 'nextSequence', 'footerNote', 'taxRate', 'customFieldLabels', 'inviteCode', 'updatedAt']))
+          || (isBusinessMember(businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextSequence', 'updatedAt'])
+            && incoming().nextSequence >= existing().nextSequence)
+        );
+      allow delete: if false;
+
+      // Members subcollection (Master Gate)
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(memberId) && (request.auth.uid == memberId || isBusinessMember(businessId));
+        allow list: if isSignedIn() && isBusinessMember(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(memberId)
+          && isValidMember(incoming())
+          && incoming().businessId == businessId
+          && incoming().uid == memberId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (memberId == request.auth.uid
+              && incoming().role == 'owner'
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid)
+            || (isBusinessOwner(businessId) && incoming().role in ['manager', 'cashier'])
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(memberId)
+          && isValidMember(incoming())
+          && incoming().businessId == existing().businessId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'displayName', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Receipts subcollection (no hard delete; voiding is manager/owner only; terminal state locked)
+      match /receipts/{receiptId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(receiptId) && isBusinessMember(businessId);
+        allow list: if isSignedIn() && isBusinessMember(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(receiptId)
+          && isValidReceipt(incoming())
+          && isBusinessMember(businessId)
+          && incoming().businessId == businessId
+          && incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId
+          && incoming().issuedByUid == request.auth.uid
+          && incoming().status == 'paid'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(receiptId)
+          && isValidReceipt(incoming())
+          && isBusinessManagerOrOwner(businessId)
+          && existing().status == 'paid'
+          && incoming().status == 'voided'
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().issuedByUid == existing().issuedByUid
+          && incoming().receiptNumber == existing().receiptNumber
+          && incoming().verificationCode == existing().verificationCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Customers subcollection (isolated strictly to business members)
+      match /customers/{customerId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(customerId) && isBusinessMember(businessId);
+        allow list: if isSignedIn() && isBusinessMember(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming())
+          && isBusinessMember(businessId)
+          && incoming().businessId == businessId
+          && incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming())
+          && isBusinessMember(businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'address', 'totalSpent', 'receiptCount', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Recurring plans subcollection
+      match /recurring/{recurringId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(recurringId) && isBusinessMember(businessId);
+        allow list: if isSignedIn() && isBusinessMember(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(recurringId)
+          && isValidRecurring(incoming())
+          && isBusinessMember(businessId)
+          && incoming().businessId == businessId
+          && incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(recurringId)
+          && isValidRecurring(incoming())
+          && isBusinessMember(businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'customerEmail', 'customerPhone', 'items', 'interval', 'nextDueDate', 'lastGeneratedAt', 'paymentMethod', 'active', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(businessId) && isValidId(recurringId) && isBusinessManagerOrOwner(businessId);
+      }
+
+      // Audit logs (append-only, immutable)
+      match /auditLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(logId) && isBusinessMember(businessId);
+        allow list: if isSignedIn() && isBusinessMember(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(logId)
+          && isValidAuditLog(incoming())
+          && isBusinessMember(businessId)
+          && incoming().businessId == businessId
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // 6. Public Non-PII QR Verification Lookup (exact get only, no list scraping!)
+    match /verifications/{verificationCode} {
+      allow get: if isValidVerificationCode(verificationCode);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidVerificationCode(verificationCode)
+        && isValidVerification(incoming())
+        && incoming().verificationCode == verificationCode
+        && isBusinessMember(incoming().businessId)
+        && incoming().status == 'paid'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidVerificationCode(verificationCode)
+        && isValidVerification(incoming())
+        && isBusinessManagerOrOwner(existing().businessId)
+        && existing().status == 'paid'
+        && incoming().status == 'voided'
+        && incoming().verificationCode == existing().verificationCode
+        && incoming().businessId == existing().businessId
+        && incoming().ownerId == existing().ownerId
+        && incoming().receiptNumber == existing().receiptNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

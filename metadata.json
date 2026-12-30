@@ -1,0 +1,6 @@
+{
+  "name": "Veris",
+  "description": "The truth in every transaction — offline-first receipt designer, PDF generator, QR verification ledger, and sales analytics workspace with multi-tenant cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
