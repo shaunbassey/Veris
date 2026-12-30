@@ -482,7 +482,7 @@ export const TemplatesRecurringView: React.FC<TemplatesRecurringViewProps> = ({
                     type="text"
                     value={planName}
                     onChange={(e) => setPlanName(e.target.value)}
-                    placeholder="Harbor Roast Cafe"
+                    placeholder="e.g. Client or business name"
                     className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                   />
                 </div>

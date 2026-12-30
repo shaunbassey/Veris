@@ -345,7 +345,7 @@ export const CreateReceiptView: React.FC<CreateReceiptViewProps> = ({
                     setCustomerName(e.target.value);
                     if (error) setError('');
                   }}
-                  placeholder="e.g. Amara Okafor"
+                  placeholder="e.g. Walk-in customer or client name"
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>

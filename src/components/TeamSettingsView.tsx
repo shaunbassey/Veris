@@ -40,7 +40,7 @@ interface TeamSettingsViewProps {
   onChangeRole: (uid: string, role: StaffRole) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
-  onResetDemo: () => void;
+  onClearLocalData: () => void;
 }
 
 export const TeamSettingsView: React.FC<TeamSettingsViewProps> = ({
@@ -61,7 +61,7 @@ export const TeamSettingsView: React.FC<TeamSettingsViewProps> = ({
   onChangeRole,
   onExportBackup,
   onImportBackup,
-  onResetDemo,
+  onClearLocalData,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -156,8 +156,8 @@ export const TeamSettingsView: React.FC<TeamSettingsViewProps> = ({
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
                 {cloudUser
-                  ? `Signed in as ${cloudUser.email || cloudUser.phoneNumber || 'Account'} · Private workspace ${business.id.slice(0, 14)}`
-                  : 'Working in offline local mode. Sign in with Google or your phone number to get your own isolated cloud workspace and online QR verification.'}
+                  ? `Signed in as ${cloudUser.email || cloudUser.displayName || 'Account'} · Private workspace ${business.id.slice(0, 14)}`
+                  : 'Working in offline local mode. Sign in with Google or email & password to get your own isolated cloud workspace and online QR verification.'}
               </p>
               <p className="mt-1 text-xs text-slate-500">
                 {isOnline ? 'Connection available' : 'Offline — changes queued locally'}
@@ -202,7 +202,7 @@ export const TeamSettingsView: React.FC<TeamSettingsViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                Sign In (Google / Phone)
+                Sign In (Google / Email)
               </button>
             )}
           </div>
@@ -276,7 +276,7 @@ export const TeamSettingsView: React.FC<TeamSettingsViewProps> = ({
               Staff &amp; Role-Based Access
             </h2>
             <p className="text-xs text-slate-500">
-              Demo counter PINs: Maya (1111) · Daniel (2222) · Claire (3333)
+              Add staff profiles with optional counter PINs to track who issued each receipt.
             </p>
           </div>
           {isOwner && (
@@ -407,52 +407,58 @@ export const TeamSettingsView: React.FC<TeamSettingsViewProps> = ({
           <span className="text-xs text-slate-500 tabular-nums">{auditLogs.length} entries</span>
         </div>
         <div className="max-h-[320px] divide-y divide-slate-100 overflow-y-auto">
-          {auditLogs.slice(0, 40).map((log) => (
-            <div key={log.id} className="flex flex-col justify-between gap-1 px-5 py-3 text-xs sm:flex-row sm:items-center">
-              <div className="min-w-0">
-                <p className="font-medium text-slate-900">{log.summary}</p>
-                <p className="mt-0.5 text-slate-500">
-                  {log.actorName} ({log.actorRole}) · {log.action.replace(/_/g, ' ')}
-                </p>
-              </div>
-              <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
-                {new Date(log.createdAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
-              </span>
+          {auditLogs.length === 0 ? (
+            <div className="px-5 py-8 text-center text-xs text-slate-500">
+              No activity logged yet. Receipt issuances, voids, and team updates will appear here.
             </div>
-          ))}
+          ) : (
+            auditLogs.slice(0, 40).map((log) => (
+              <div key={log.id} className="flex flex-col justify-between gap-1 px-5 py-3 text-xs sm:flex-row sm:items-center">
+                <div className="min-w-0">
+                  <p className="font-medium text-slate-900">{log.summary}</p>
+                  <p className="mt-0.5 text-slate-500">
+                    {log.actorName} ({log.actorRole}) · {log.action.replace(/_/g, ' ')}
+                  </p>
+                </div>
+                <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                  {new Date(log.createdAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </section>
 
-      {/* Local Data Reset */}
-      <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-5 py-4 text-xs">
-        <span className="text-slate-600">Need a clean slate? Restore sample demo data on this browser.</span>
+      {/* Clear Local Browser Data */}
+      <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-xs sm:flex-row sm:items-center">
+        <span className="text-slate-600">Need a clean slate? Clear locally stored data on this device.</span>
         {!confirmReset ? (
           <button
             type="button"
             onClick={() => setConfirmReset(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reset Demo Data
+            Clear Local Data
           </button>
         ) : (
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setConfirmReset(false)}
-              className="rounded-lg px-2.5 py-1.5 text-slate-600 hover:bg-slate-100"
+              className="rounded-lg px-2.5 py-2 text-slate-600 hover:bg-slate-100"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => {
-                onResetDemo();
+                onClearLocalData();
                 setConfirmReset(false);
               }}
-              className="rounded-lg bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800 whitespace-nowrap"
+              className="rounded-lg bg-red-700 px-3 py-2 font-medium text-white hover:bg-red-800 whitespace-nowrap"
             >
-              Confirm Reset
+              Confirm Clear
             </button>
           </div>
         )}

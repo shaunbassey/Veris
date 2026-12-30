@@ -40,9 +40,11 @@ import {
   parseNextSequence,
 } from './utils/receiptLogic';
 import {
-  createSeedState,
+  clearLocalState,
+  getOfflineModeFlag,
   loadLocalState,
   saveLocalState,
+  setOfflineModeFlag,
   triggerFileDownload,
 } from './utils/storage';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -54,6 +56,7 @@ import { TemplatesRecurringView } from './components/TemplatesRecurringView';
 import { TeamSettingsView } from './components/TeamSettingsView';
 import { ShareModal } from './components/ShareModal';
 import { AuthModal } from './components/AuthModal';
+import { LoginPage } from './components/LoginPage';
 import { VerisLogo } from './components/VerisLogo';
 
 const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -72,6 +75,12 @@ function VerisWorkspace() {
   const [shareReceipt, setShareReceipt] = useState<ReceiptRecord | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [offlineBypass, setOfflineBypass] = useState<boolean>(() => getOfflineModeFlag());
+  const [publicVerifyMode, setPublicVerifyMode] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('verify'));
+  });
   const [syncing, setSyncing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
@@ -95,43 +104,73 @@ function VerisWorkspace() {
     if (verifyParam) {
       setInitialVerifyCode(verifyParam);
       setActiveTab('history');
+      setPublicVerifyMode(true);
     }
   }, []);
+
+  // Helper to hydrate cloud workspace once user is verified
+  const hydrateCloudWorkspace = useCallback(
+    async (user: User) => {
+      try {
+        setSyncing(true);
+        const bizId = await ensureUserWorkspace(user, store.business);
+        const snapshot = await fetchCloudWorkspace(bizId, store.business.logoDataUrl);
+        if (snapshot) {
+          setStore((prev) => {
+            const pendingLocal = prev.receipts.filter((r) => r.syncState === 'pending');
+            const mergedReceipts = mergeById(snapshot.receipts, pendingLocal);
+            const nextSeq = parseNextSequence(
+              mergedReceipts,
+              Math.max(snapshot.business.nextSequence, prev.business.nextSequence)
+            );
+            const fallbackOwner: StaffMember = {
+              uid: user.uid,
+              businessId: bizId,
+              displayName: user.displayName || user.email?.split('@')[0] || 'Owner',
+              email: user.email || '',
+              role: 'owner',
+              active: true,
+            };
+            const staffList = snapshot.members.length > 0 ? snapshot.members : [fallbackOwner];
+            return {
+              ...prev,
+              business: { ...snapshot.business, nextSequence: nextSeq },
+              staff: staffList,
+              activeStaffUid: staffList.some((m) => m.uid === user.uid)
+                ? user.uid
+                : staffList[0].uid,
+              receipts: mergedReceipts,
+              customers: snapshot.customers,
+              recurring: snapshot.recurring,
+              auditLogs: snapshot.auditLogs,
+              lastSyncedAt: new Date().toISOString(),
+            };
+          });
+        }
+      } catch {
+        showNotice('Offline mode active — cloud sync will retry when connected.');
+      } finally {
+        setSyncing(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store.business.logoDataUrl, showNotice]
+  );
 
   // Test Firestore connectivity and track auth state
   useEffect(() => {
     void testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (user) => {
       setCloudUser(user);
-      if (user) {
-        try {
-          setSyncing(true);
-          const bizId = await ensureUserWorkspace(user, store.business);
-          const snapshot = await fetchCloudWorkspace(bizId, store.business.logoDataUrl);
-          if (snapshot) {
-            setStore((prev) => {
-              const mergedReceipts = mergeById(snapshot.receipts, prev.receipts.filter((r) => r.syncState === 'pending'));
-              const nextSeq = parseNextSequence(mergedReceipts, Math.max(snapshot.business.nextSequence, prev.business.nextSequence));
-              return {
-                ...prev,
-                business: { ...snapshot.business, nextSequence: nextSeq },
-                staff: snapshot.members.length > 0 ? snapshot.members : prev.staff,
-                activeStaffUid: snapshot.members.some((m) => m.uid === user.uid)
-                  ? user.uid
-                  : prev.activeStaffUid,
-                receipts: mergedReceipts.length > 0 ? mergedReceipts : prev.receipts,
-                customers: snapshot.customers.length > 0 ? snapshot.customers : prev.customers,
-                recurring: snapshot.recurring.length > 0 ? snapshot.recurring : prev.recurring,
-                auditLogs: snapshot.auditLogs.length > 0 ? snapshot.auditLogs : prev.auditLogs,
-                lastSyncedAt: new Date().toISOString(),
-              };
-            });
-          }
-        } catch {
-          showNotice('Offline mode active — cloud sync will retry when connected.');
-        } finally {
-          setSyncing(false);
-        }
+      setAuthReady(true);
+      if (user && user.emailVerified) {
+        setOfflineBypass(false);
+        setOfflineModeFlag(false);
+        setPublicVerifyMode(false);
+        await hydrateCloudWorkspace(user);
+      } else if (user && !user.emailVerified) {
+        setOfflineBypass(false);
+        setOfflineModeFlag(false);
       }
     });
     return unsub;
@@ -380,7 +419,11 @@ function VerisWorkspace() {
   const handleSignOut = async () => {
     try {
       await signOut(auth);
-      showNotice('Signed out. Local offline receipts remain safe on this device.');
+      setOfflineBypass(false);
+      setOfflineModeFlag(false);
+      setPublicVerifyMode(false);
+      setActiveTab('dashboard');
+      showNotice('Signed out.');
     } catch {
       // ignore
     }
@@ -492,11 +535,81 @@ function VerisWorkspace() {
     reader.readAsText(file);
   };
 
-  const handleResetDemo = () => {
-    const fresh = createSeedState();
+  const handleClearLocalData = () => {
+    const fresh = clearLocalState();
     setStore(fresh);
-    showNotice('Demo data restored.');
+    showNotice('Local data cleared.');
   };
+
+  if (!authReady && !offlineBypass) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-white px-6">
+        <VerisLogo variant="lockup" className="h-32 w-48" />
+        <p className="mt-3 text-xs text-slate-500">Loading workspace...</p>
+      </div>
+    );
+  }
+
+  if (!cloudUser && !offlineBypass && publicVerifyMode) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6">
+          <VerisLogo variant="horizontal" />
+          <button
+            type="button"
+            onClick={() => setPublicVerifyMode(false)}
+            className="rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+          >
+            Sign in
+          </button>
+        </header>
+        <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+          <HistoryVerifyView
+            business={store.business}
+            receipts={store.receipts}
+            activeStaff={activeStaff}
+            initialSubTab="verify"
+            initialVerifyCode={initialVerifyCode}
+            onVoidReceipt={() => undefined}
+            onShareReceipt={() => undefined}
+            onOpenPreview={null}
+            onClearPreview={() => undefined}
+          />
+        </main>
+      </div>
+    );
+  }
+
+  const isVerifiedCloudUser = Boolean(cloudUser && cloudUser.emailVerified);
+  const pendingVerificationUser = cloudUser && !cloudUser.emailVerified ? cloudUser : null;
+
+  if (!isVerifiedCloudUser && !offlineBypass) {
+    return (
+      <LoginPage
+        isOnline={isOnline}
+        pendingVerificationUser={pendingVerificationUser}
+        onAuthSuccess={(label) => {
+          setOfflineBypass(false);
+          setOfflineModeFlag(false);
+          setActiveTab('dashboard');
+          showNotice(`Signed in as ${label}.`);
+        }}
+        onEmailVerified={async () => {
+          if (auth.currentUser) {
+            setCloudUser(auth.currentUser);
+            await hydrateCloudWorkspace(auth.currentUser);
+          }
+        }}
+        onContinueOffline={() => {
+          setOfflineBypass(true);
+          setOfflineModeFlag(true);
+          setActiveTab('dashboard');
+          showNotice('Offline workspace ready on this device.');
+        }}
+        onOpenVerify={() => setPublicVerifyMode(true)}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -672,17 +785,17 @@ function VerisWorkspace() {
                 onChangeRole={handleChangeRole}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
-                onResetDemo={handleResetDemo}
+                onClearLocalData={handleClearLocalData}
               />
             )}
           </main>
         </div>
       </div>
 
-      {/* Mobile Bottom Nav (compact height within 15% sticky cap) */}
+      {/* Mobile Bottom Nav (compact height with iOS safe-area padding) */}
       <nav
         aria-label="Mobile navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden"
+        className="no-print fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
